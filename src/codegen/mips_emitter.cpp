@@ -17,9 +17,16 @@ class Emitter
 {
     std::ostringstream out;
     std::vector<int> colors, slots;
-    int frame = 0;
+    int frame = 0, reductionLabel = 0;
+    std::string bypassSelf;
+    struct Memo {
+        int arity, selfCalls;
+        std::string table, body;
+    };
     bool optimized = false;
-    std::string end;
+    std::string end, base;
+    const std::map<std::string, int> sys = {{"get_int", 5}, {"get_char", 12}, {"get_string", 8},
+                                             {"put_int", 1}, {"put_char", 11}, {"put_string", 4}};
     // 输出一条缩进的汇编指令；标签由调用方单独写到行首。
     void line(const std::string &s)
     {
@@ -33,6 +40,7 @@ class Emitter
     // 把分配器的颜色编号映射成实际寄存器；预留的临时寄存器供指令展开时使用。
     static std::string physical(int color)
     {
+        if (color == 14) return "$v1";
         if (color < 8)
             return "$s" + num(color);
         return "$t" + num(color == 13 ? 9 : color - 5);
@@ -73,7 +81,7 @@ class Emitter
         }
         if (colors[v.id] >= 0)
             return physical(colors[v.id]);
-        memory("lw", scratch, slots[v.id], "$fp");
+        memory("lw", scratch, slots[v.id], base);
         return scratch;
     }
     // 有颜色的结果直接写入分配的寄存器；溢出结果暂放 $t2，随后由 save 写回其固定栈槽。
@@ -85,13 +93,22 @@ class Emitter
     void save(int d, const std::string &r)
     {
         if (d >= 0 && colors[d] < 0)
-            memory("sw", r, slots[d], "$fp");
+            memory("sw", r, slots[d], base);
     }
     // 源、目的物理寄存器相同时可省去一次复制。
     void move(const std::string &d, const std::string &x)
     {
         if (d != x)
             line("move " + d + "," + x);
+    }
+    void readInto(const std::string &d, Value v)
+    {
+        if (optimized && v.id < 0 && v.constant)
+            line("li " + d + "," + num(v.constant));
+        else if (optimized && v.id >= 0 && colors[v.id] < 0)
+            memory("lw", d, slots[v.id], base);
+        else
+            move(d, read(v, "$t0"));
     }
     // 若 n 是正的 2 的幂，返回对应移位位数；否则返回 -1，交给普通算术路径。
     static int powerOfTwo(int n)
@@ -145,6 +162,54 @@ class Emitter
         if (optimized && i.y.id < 0)
         {
             int c = i.y.constant, shift = powerOfTwo(c);
+            if (i.op == "udivpow2")
+            {
+                line("srl " + d + "," + x + "," + num(shift));
+                return;
+            }
+            if (i.op == "umodpow2")
+            {
+                if (c <= 65536)
+                    line("andi " + d + "," + x + "," + num(c-1));
+                else
+                {
+                    line("sll " + d + "," + x + "," + num(32-shift));
+                    line("srl " + d + "," + d + "," + num(32-shift));
+                }
+                return;
+            }
+            if (i.op == "modnear")
+            {
+                auto done = ".Lmod" + num(reductionLabel++);
+                move(d, x);
+                if (i.text != "add")
+                {
+                    line("li $t1," + num(c));
+                    line("slt $t0," + d + ",$t1");
+                    auto skip = i.text == "both" ? done + ".low" : done;
+                    line("bne $t0,$zero," + skip);
+                    line("subu " + d + "," + d + ",$t1");
+                    if (i.text == "both")
+                    {
+                        line("j " + done);
+                        out << skip << ":\n";
+                    }
+                }
+                if (i.text != "subtract")
+                {
+                    line("li $t1," + num(-c));
+                    line("slt $t0,$t1," + d);
+                    line("bne $t0,$zero," + done);
+                    line("subu " + d + "," + d + ",$t1");
+                }
+                out << done << ":\n";
+                return;
+            }
+            if (i.op == "lt" && c >= -32768 && c <= 32767)
+            {
+                line("slti " + d + "," + x + "," + num(c));
+                return;
+            }
             if (i.op == "add")
             {
                 addImmediate(d, x, c);
@@ -168,17 +233,27 @@ class Emitter
                     move(d, i.op == "div" ? x : "$zero");
                     return;
                 }
-                line("sra $t1," + x + ",31");
-                line("srl $t1,$t1," + num(32 - shift));
-                line("addu $t2," + x + ",$t1");
-                line("sra $t2,$t2," + num(shift));
-                if (i.op == "mod")
-                {
-                    line("sll $t2,$t2," + num(shift));
-                    line("subu " + d + "," + x + ",$t2");
-                }
+                if (shift == 1)
+                    line("srl $t1," + x + ",31");
                 else
-                    move(d, "$t2");
+                {
+                    line("sra $t1," + x + ",31");
+                    line("srl $t1,$t1," + num(32 - shift));
+                }
+                line("addu $t2," + x + ",$t1");
+                if (i.op == "div")
+                {
+                    line("sra " + d + ",$t2," + num(shift));
+                    return;
+                }
+                if (c <= 65536)
+                    line("andi $t2,$t2," + num(c-1));
+                else
+                {
+                    line("sll $t2,$t2," + num(32-shift));
+                    line("srl $t2,$t2," + num(32-shift));
+                }
+                line("subu " + d + ",$t2,$t1");
                 return;
             }
             if ((i.op == "div" || i.op == "mod") && c > 1)
@@ -253,7 +328,7 @@ class Emitter
         }
         if (i.op == "return")
         {
-            move("$v0", read(i.x, "$t0"));
+            readInto("$v0", i.x);
             line("j " + end);
             return;
         }
@@ -272,15 +347,11 @@ class Emitter
                 addImmediate("$sp", "$sp", -block);
             for (size_t a = 0; a < i.args.size(); ++a)
             {
-                auto r = read(i.args[a], "$t0");
                 if (a < 4)
-                    move("$a" + num((int)a), r);
+                    readInto("$a" + num((int)a), i.args[a]);
                 else
-                    memory("sw", r, (int)(a - 4) * 4, "$sp");
+                    memory("sw", read(i.args[a], "$t0"), (int)(a - 4) * 4, "$sp");
             }
-            static const std::map<std::string, int> sys = {{"get_int", 5},    {"get_char", 12},
-                                                           {"get_string", 8}, {"put_int", 1},
-                                                           {"put_char", 11},  {"put_string", 4}};
             auto found = sys.find(i.text);
             if (found != sys.end())
             {
@@ -288,7 +359,7 @@ class Emitter
                 line("syscall");
             }
             else
-                line("jal " + i.text);
+                line("jal " + (i.text == bypassSelf ? i.text + ".body" : i.text));
             if (block)
                 addImmediate("$sp", "$sp", block);
             if (i.dest >= 0)
@@ -305,17 +376,17 @@ class Emitter
             if (n < 4)
                 move(d, "$a" + num(n));
             else
-                memory("lw", d, frame + (n - 4) * 4, "$fp");
+                memory("lw", d, frame + (n - 4) * 4, base);
         }
         else if (i.op == "copy")
-            move(d, read(i.x, "$t0"));
+            readInto(d, i.x);
         else if (i.op == "byte")
         {
             auto x = read(i.x, "$t0");
             line("andi " + d + "," + x + ",255");
         }
         else if (i.op == "frame")
-            addImmediate(d, "$fp", i.x.constant);
+            addImmediate(d, base, i.x.constant);
         else if (i.op == "address")
             line("la " + d + "," + i.text);
         else if (i.op == "load" || i.op == "load8")
@@ -328,6 +399,56 @@ class Emitter
         save(i.dest, d);
     }
 
+    // Cache completed scalar calls. Full keys and a valid bit make collisions
+    // harmless. Stack-resident miss keys survive recursive replacement.
+    void memoEntry(const Memo &m)
+    {
+        line("srl $t0,$a0,16");
+        line("xor $t0,$t0,$a0");
+        if (m.arity == 2)
+        {
+            line("sll $t1,$t0,5");
+            line("addu $t0,$t0,$t1");
+            line("srl $t1,$a1,16");
+            line("xor $t0,$t0,$t1");
+            line("xor $t0,$t0,$a1");
+        }
+        line("andi $t0,$t0,255");
+        line("sll $t0,$t0,4");
+        line("la $t1," + m.table);
+        line("addu $t0,$t0,$t1");
+        auto miss = m.table + ".miss";
+        line("lw $t1,0($t0)");
+        line("beq $t1,$zero," + miss);
+        for (int a = 0; a < m.arity; ++a)
+        {
+            memory("lw", "$t1", 4 + 4*a, "$t0");
+            line("bne $t1,$a" + num(a) + "," + miss);
+        }
+        line("lw $v0,12($t0)");
+        line("jr $ra");
+        out << miss << ":\n";
+        addImmediate("$sp", "$sp", -16);
+        memory("sw", "$ra", 0, "$sp");
+        memory("sw", "$t0", 4, "$sp");
+        for (int a = 0; a < m.arity; ++a)
+            memory("sw", "$a"+num(a), 8+4*a, "$sp");
+        line("jal " + m.body);
+        memory("lw", "$t0", 4, "$sp");
+        for (int a = 0; a < m.arity; ++a)
+        {
+            memory("lw", "$t1", 8+4*a, "$sp");
+            memory("sw", "$t1", 4+4*a, "$t0");
+        }
+        line("li $t1,1");
+        memory("sw", "$t1", 0, "$t0");
+        memory("sw", "$v0", 12, "$t0");
+        memory("lw", "$ra", 0, "$sp");
+        addImmediate("$sp", "$sp", 16);
+        line("jr $ra");
+        out << m.body << ":\n";
+    }
+
   public:
     // 先写数据段和入口跳转，再为每个函数布置栈帧，生成序言、指令主体与统一尾声。
     std::string emit(const Program &p, bool optimize)
@@ -335,6 +456,25 @@ class Emitter
         optimized = optimize;
         out << "# SysY: three-address IR -> MIPS32 (MARS, delayed branches disabled)\n.data\n";
         out << (p.data.empty() ? "  .align 2\n__empty_data:\n  .word 0\n" : p.data);
+        std::map<std::string, Memo> memo;
+        if (optimize)
+        {
+            auto pure = pureFunctions(p);
+            for (const auto &f : p.functions)
+            {
+                if (!pure.count(f.name)) continue;
+                int arity = 0, self = 0;
+                for (const auto &i : f.code)
+                {
+                    if (i.op == "param") arity = std::max(arity, i.x.constant + 1);
+                    if (i.op == "call" && i.text == f.name) ++self;
+                }
+                if (!self || arity < 1 || arity > 2 || memo.size() >= 16) continue;
+                Memo m{arity, self, f.name + ".memo", f.name + ".body"};
+                memo.emplace(f.name, m);
+                out << "  .align 2\n" << m.table << ":\n  .space 4096\n";
+            }
+        }
         out << "\n.text\n.globl main\n  j main\n";
         for (const auto &f : p.functions)
         {
@@ -368,19 +508,81 @@ class Emitter
                 saveSlots[c] = bytes;
                 bytes += 4;
             }
-            // 最后给旧 $fp 和 $ra 留两个字，再向上取整到 8 字节。$fp 在整个函数内固定，传参时移动 $sp 不影响局部寻址。
-            frame = (bytes + 8 + 7) & ~7;
+            // A stable stack pointer can address the whole frame directly.
+            bool saveFp = !optimize, saveRa = !optimize;
+            for (const auto &i : f.code)
+                if (i.op == "call")
+                {
+                    saveFp |= i.args.size() > 4;
+                    saveRa |= !f.isMain && !sys.count(i.text);
+                }
+            base = saveFp ? "$fp" : "$sp";
+            int raOffset = bytes, fpOffset = bytes + (saveRa ? 4 : 0);
+            frame = (fpOffset + (saveFp ? 4 : 0) + 7) & ~7;
             end = "__epilogue_" + f.name;
             out << "\n" << f.name << ":\n";
-            addImmediate("$sp", "$sp", -frame);
-            memory("sw", "$ra", frame - 4, "$sp");
-            memory("sw", "$fp", frame - 8, "$sp");
-            move("$fp", "$sp");
+            bypassSelf.clear();
+            if (auto it = memo.find(f.name); it != memo.end())
+            {
+                memoEntry(it->second);
+                // A single recursive edge often visits distinct keys. Cache at
+                // external entries; multiple recursive edges benefit within the tree.
+                if (it->second.selfCalls == 1) bypassSelf = f.name;
+            }
+            if (frame)
+                addImmediate("$sp", "$sp", -frame);
+            if (saveRa)
+                memory("sw", "$ra", raOffset, "$sp");
+            if (saveFp)
+            {
+                memory("sw", "$fp", fpOffset, "$sp");
+                move("$fp", "$sp");
+            }
             for (auto [c, offset] : saveSlots)
-                memory("sw", "$s" + num(c), offset, "$fp");
+                memory("sw", physical(c), offset, base);
+            std::vector<int> reads(f.registers);
             for (const auto &i : f.code)
-                instruction(i);
-            // 所有 return 先把值放到 $v0 再跳到这里，共用一次恢复现场的代码。main 在这里直接执行退出系统调用。
+                for (int r : uses(i))
+                    ++reads[r];
+            for (size_t k = 0; k < f.code.size(); ++k)
+            {
+                const auto &i = f.code[k];
+                if (optimize && k + 1 < f.code.size() && i.dest >= 0 && reads[i.dest] == 1)
+                {
+                    const auto &next = f.code[k + 1];
+                    if ((i.op == "eq" || i.op == "ne") && next.x.id == i.dest &&
+                        (next.op == "bz" || next.op == "bnz"))
+                    {
+                        auto x = read(i.x, "$t0"), y = read(i.y, "$t1");
+                        bool equal = (i.op == "eq") == (next.op == "bnz");
+                        line(std::string(equal ? "beq " : "bne ") + x + "," + y + "," + next.text);
+                        ++k;
+                        continue;
+                    }
+                    bool load = next.op == "load" || next.op == "load8";
+                    bool store = next.op == "store" || next.op == "store8";
+                    if ((load || store) && next.x.id == i.dest &&
+                        (i.op == "frame" || (i.op == "add" && i.y.id < 0)))
+                    {
+                        auto addr = i.op == "frame" ? base : read(i.x, "$t0");
+                        int offset = i.op == "frame" ? i.x.constant : i.y.constant;
+                        auto r = load ? destination(next.dest) : read(next.y, "$t1");
+                        memory(load ? (next.op == "load" ? "lw" : "lbu") :
+                                      (next.op == "store" ? "sw" : "sb"), r, offset, addr);
+                        if (load)
+                            save(next.dest, r);
+                        ++k;
+                        continue;
+                    }
+                }
+                if (optimize && i.op == "return" && k + 1 == f.code.size())
+                {
+                    if (!f.isMain)
+                        readInto("$v0", i.x);
+                }
+                else
+                    instruction(i);
+            }
             out << end << ":\n";
             if (f.isMain)
             {
@@ -390,11 +592,13 @@ class Emitter
             else
             {
                 for (auto [c, offset] : saveSlots)
-                    memory("lw", "$s" + num(c), offset, "$fp");
-                memory("lw", "$ra", frame - 4, "$fp");
-                memory("lw", "$t0", frame - 8, "$fp");
-                addImmediate("$sp", "$fp", frame);
-                move("$fp", "$t0");
+                    memory("lw", physical(c), offset, base);
+                if (saveRa)
+                    memory("lw", "$ra", raOffset, base);
+                if (saveFp)
+                    memory("lw", "$fp", fpOffset, "$sp");
+                if (frame)
+                    addImmediate("$sp", "$sp", frame);
                 line("jr $ra");
             }
         }

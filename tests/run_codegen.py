@@ -34,6 +34,15 @@ def main():
     values = [-2147483648,-2147483647,-998244354,-998244353,-1,0,1,
               998244352,998244353,2147483647]
     values += [rng.randint(-2147483648,2147483647) for _ in range(80)]
+    fft = (ROOT/'tests/cases/fft.sy').read_text(encoding='utf-8')
+    for name, a, b in [('fft_single', [9], [7]), ('fft_eight', [1,0,3,5,2], [4,1,6]),
+                       ('fft_sixteen', [3,1,0,5,4,7,2,9,1], [0,2,3,1])]:
+        convolution = [0] * (len(a) + len(b) - 1)
+        for i, x in enumerate(a):
+            for j, y in enumerate(b):
+                convolution[i+j] += x*y
+        data = ''.join(f'{x}\n' for x in [len(a), *a, len(b), *b])
+        cases.append((name, fft, data, f'{len(convolution)}: ' + ' '.join(map(str, convolution))))
     divisors = [2,3,5,7,8,13,31,127,1024,65537,998244353,2147483647]
     source = 'int main(){int i=0; int x; while(i<90){x=get_int();'
     source += ''.join(f'printf("%d %d\\n", x/{d}, x%{d});' for d in divisors)

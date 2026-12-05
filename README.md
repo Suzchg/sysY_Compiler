@@ -134,8 +134,25 @@ java -jar Mars.jar mips.txt < input.txt
 - 目标代码使用 MARS 的系统调用：`get_int`/`put_int`/`get_char`/`put_char`/`get_string`/`put_string` 分别对应 syscall 5/1/12/11/8/4，`printf` 按格式串拆成多次 syscall 输出。
 - 函数调用遵循 MIPS o32 调用约定：前 4 个参数放 `$a0`–`$a3`，其余参数由调用者压栈。
 - `int` 按 32 位处理；`char` 按无符号 8 位存储，运算结果按 256 取模回绕。
-- 全局变量、函数内 `static` 变量和字符串常量放在 `.data`；局部变量、数组和形参放在栈帧中，用 `$fp` 寻址。
+- 全局对象、函数内 `static` 对象和字符串常量在 `.data` 中分配。优化模式优先把局部标量和形参分配到寄存器，局部数组和溢出值使用栈帧。
 - 已支持全局/局部数组、字符串初始化、`switch` 贯穿语义、`break`/`continue`、短路求值、递归和显式类型转换。
+
+## 竞速作业
+
+默认开启优化，编译入口读取当前目录的 `testfile.txt` 并写入 `mips.txt`。使用 `-O0` 生成未优化汇编，使用 `-O2` 显式开启优化。`--dump-ir test` 同时写出 `test.before.ir.txt` 和当前优化级别的 `test.after.ir.txt`。
+
+在项目根目录执行以下命令，可以用两个优化级别编译公开程序，将两份 IR 和两份 MIPS 打包到 `build/testfile14.zip`。最后一个参数决定 ZIP 文件名和四个条目的前缀，提交前可替换成包含学号、姓名的完整前缀。
+
+```powershell
+cmake --build build
+python script/package_codegen.py tests/cases/fft.sy testfile14
+```
+
+使用课程版 MARS 运行差分测试并查看 FinalCycles。可选参数 `--baseline` 接受修改前的编译器路径。卷积用例使用直接卷积计算期望结果，常量除法用例覆盖正负操作数和 32 位整数边界。
+
+```powershell
+python tests/run_codegen.py --mars D:/Download/mars-2026-BUAA.jar
+```
 
 ## 测试脚本
 

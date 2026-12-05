@@ -1,0 +1,41 @@
+int state = 1;
+int change(int n) {
+    if (n == 0) { state = state + 1; return state; }
+    return change(n - 1) + state;
+}
+int tree(int x, int n) {
+    if (n == 0) return x;
+    if (n == 1) return 2 - x;
+    return tree(x,n-1) + tree(x,n-2);
+}
+int rotate(int a,int b,int c,int d,int e,int n) {
+    if (n==0) return a+2*b+3*c+4*d+5*e;
+    return rotate(b,c,d,e,a,n-1);
+}
+int reduce(int x) {
+    int a = x % 97;
+    return (a + a) % 97;
+}
+int main() {
+    int i = -200;
+    printf("%d\n",rotate(1,2,3,4,5,37));
+    while (i < 201) {
+        if (i % 4 == 0) {
+            i = i + 1;
+            continue;
+        }
+        printf("%d ",reduce(i));
+        i = i + 1;
+    }
+    i = 0;
+    while (1) {
+        if (i*2 < 0) continue;
+        i = i - 1;
+        if (i == -1) i = 2;
+        if (i == 1) break;
+    }
+    printf("%d ",i);
+    printf("%d %d %d %d\n",tree(0,12),tree(256,12),tree(0,12),tree(-256,12));
+    printf("%d %d %d\n",change(2),change(2),state);
+    return 0;
+}

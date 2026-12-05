@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <string>
+#include <set>
+#include <map>
 #include <vector>
 
 namespace compiler::ir
@@ -52,11 +54,13 @@ struct Program
 {
     std::string data;
     std::vector<Function> functions;
+    std::map<std::string, int32_t> scalarInitializers;
 };
 // 将所有函数的 IR 格式化为供人阅读的文本。
 std::string format(const Program &program);
 // 对各函数原地执行传播、化简和死代码删除。
 void optimize(Program &program);
+std::set<std::string> pureFunctions(const Program &program);
 // 把程序翻译为 MIPS 汇编；开关控制寄存器分配及常量算术的指令选择。
 std::string emitMips(const Program &program, bool allocateRegisters);
 } // 命名空间 compiler::ir

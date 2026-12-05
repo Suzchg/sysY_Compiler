@@ -715,6 +715,7 @@ namespace compiler
         // 输出一个全局/static 标量到 .data。
         void emitGlobalScalar(const std::string &label, ast::BaseType type, long long value)
         {
+            program_.scalarInitializers[label] = type == ast::BaseType::Char ? maskChar(value) : wrapInt32(value);
             if (type == ast::BaseType::Char)
             {
                 data_ << "  .align 0\n";
