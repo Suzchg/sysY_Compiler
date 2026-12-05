@@ -270,6 +270,12 @@ namespace compiler
 
     // ---------------- 语句 ----------------
 
+    void SemanticAnalyzer::checkCondition(const ast::Expr *condition)
+    {
+        if (condition && isNonScalar(analyzeExpr(*condition)))
+            report(condition->line, 'e');
+    }
+
     void SemanticAnalyzer::analyzeStmt(const ast::Stmt &stmt)
     {
         switch (stmt.kind)
@@ -317,12 +323,7 @@ namespace compiler
         case ast::Stmt::Kind::If:
         {
             const auto &node = static_cast<const ast::IfStmt &>(stmt);
-            if (node.condition)
-            {
-                const ValueKind kind = analyzeExpr(*node.condition);
-                if (isNonScalar(kind))
-                    report(node.condition->line, 'e');
-            }
+            checkCondition(node.condition.get());
             if (node.thenBranch)
                 analyzeStmt(*node.thenBranch);
             if (node.elseBranch)
@@ -334,12 +335,7 @@ namespace compiler
         case ast::Stmt::Kind::While:
         {
             const auto &node = static_cast<const ast::WhileStmt &>(stmt);
-            if (node.condition)
-            {
-                const ValueKind kind = analyzeExpr(*node.condition);
-                if (isNonScalar(kind))
-                    report(node.condition->line, 'e');
-            }
+            checkCondition(node.condition.get());
 
             loopDepth_++;
             if (node.body)

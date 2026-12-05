@@ -55,8 +55,8 @@ struct Program
 };
 // 将所有函数的 IR 格式化为供人阅读的文本。
 std::string format(const Program &program);
-// 对各函数原地执行传播、化简和死代码删除。
+// 对各函数原地执行常量传播、常量折叠和代数化简。
 void optimize(Program &program);
-// 把程序翻译为 MIPS 汇编；开关控制寄存器分配及常量算术的指令选择。
-std::string emitMips(const Program &program, bool allocateRegisters);
+// 把程序翻译为 MIPS 汇编；每个虚拟寄存器对应一个栈槽。
+std::string emitMips(const Program &program);
 } // 命名空间 compiler::ir

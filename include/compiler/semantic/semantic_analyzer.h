@@ -35,6 +35,7 @@ namespace compiler
         void analyzeDecl(const ast::Decl &decl);
         void analyzeFunc(const ast::FuncDef &func);
 
+        void checkCondition(const ast::Expr *condition);
         void analyzeStmt(const ast::Stmt &stmt);
         void analyzeBlock(const ast::Block &block);        // 新建作用域
         void analyzeBlockContents(const ast::Block &block); // 使用当前作用域

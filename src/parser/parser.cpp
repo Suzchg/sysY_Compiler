@@ -1,5 +1,7 @@
 #include "compiler/parser/parser.h"
 
+#include <algorithm>
+#include <initializer_list>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -506,6 +508,21 @@ namespace compiler
             return param;
         }
 
+        void parse_block_item(std::vector<ast::BlockItem> &items)
+        {
+            const auto before = pos_;
+            ast::BlockItem item;
+            if (startsDecl())
+                item.decl = parse_decl();
+            else if (startsStmt())
+                item.stmt = parse_stmt();
+
+            if (item.decl || item.stmt)
+                items.push_back(std::move(item));
+            if (pos_ == before)
+                ++pos_; // 跳过无法识别的单词，继续分析
+        }
+
         // Block -> '{' {BlockItem} '}'
         std::unique_ptr<ast::Block> parse_block()
         {
@@ -513,25 +530,7 @@ namespace compiler
             want("LBRACE");
             while (!finished() && !at("RBRACE"))
             {
-                size_t before = pos_;
-                if (startsDecl())
-                {
-                    ast::BlockItem item;
-                    item.decl = parse_decl();
-                    block->items.push_back(std::move(item));
-                }
-                else if (startsStmt())
-                {
-                    ast::BlockItem item;
-                    item.stmt = parse_stmt();
-                    block->items.push_back(std::move(item));
-                }
-                else
-                {
-                    pos_++; // 跳过无法识别的单词，继续分析
-                }
-                if (pos_ == before)
-                    pos_++;
+                parse_block_item(block->items);
             }
             block->endLine = at("RBRACE") ? here().line : prevLine();
             want("RBRACE");
@@ -667,25 +666,7 @@ namespace compiler
             while (!finished() && !at("RBRACE") &&
                    !oneOf("CASETK", "DEFAULTTK"))
             {
-                size_t before = pos_;
-                if (startsDecl())
-                {
-                    ast::BlockItem item;
-                    item.decl = parse_decl();
-                    clause.body.push_back(std::move(item));
-                }
-                else if (startsStmt())
-                {
-                    ast::BlockItem item;
-                    item.stmt = parse_stmt();
-                    clause.body.push_back(std::move(item));
-                }
-                else
-                {
-                    pos_++; // 跳过无法识别的单词，继续分析
-                }
-                if (pos_ == before)
-                    pos_++;
+                parse_block_item(clause.body);
             }
             note("CaseStmt");
             return clause;
@@ -905,126 +886,68 @@ namespace compiler
             return args;
         }
 
-        // MulExp -> UnaryExp | MulExp ('*' | '/' | '%') UnaryExp
+        using Op = ast::BinaryOperator;
+        struct Infix
+        {
+            const char *token;
+            Op op;
+        };
+
+        // 左结合层统一按“左操作数 { 运算符 右操作数 }”归约。
+        ast::ExprPtr parse_left_assoc(const char *name, ast::ExprPtr (Impl::*operand)(),
+                                      std::initializer_list<Infix> operators)
+        {
+            auto left = (this->*operand)();
+            note(name);
+            while (true)
+            {
+                auto match = std::find_if(operators.begin(), operators.end(),
+                    [&](const Infix &entry) { return at(entry.token); });
+                if (match == operators.end())
+                    return left;
+
+                int line = here().line;
+                shift();
+                auto right = (this->*operand)();
+                left = std::make_unique<ast::BinaryExpr>(match->op, line, std::move(left), std::move(right));
+                note(name);
+            }
+        }
+
         ast::ExprPtr parse_mul_exp()
         {
-            ast::ExprPtr left = parse_unary_exp();
-            note("MulExp");
-            while (at("MULT") || at("DIV") || at("MOD"))
-            {
-                ast::BinaryOperator op = ast::BinaryOperator::Mul;
-                if (at("DIV"))
-                    op = ast::BinaryOperator::Div;
-                else if (at("MOD"))
-                    op = ast::BinaryOperator::Mod;
-
-                const int line = here().line;
-                shift();
-                ast::ExprPtr right = parse_unary_exp();
-                left = std::make_unique<ast::BinaryExpr>(op, line, std::move(left),
-                                                        std::move(right));
-                note("MulExp");
-            }
-            return left;
+            return parse_left_assoc("MulExp", &Impl::parse_unary_exp,
+                                    {{"MULT", Op::Mul}, {"DIV", Op::Div}, {"MOD", Op::Mod}});
         }
 
-        // AddExp -> MulExp | AddExp ('+' | '-') MulExp
         ast::ExprPtr parse_add_exp()
         {
-            ast::ExprPtr left = parse_mul_exp();
-            note("AddExp");
-            while (oneOf("PLUS", "MINU"))
-            {
-                const ast::BinaryOperator op = at("PLUS") ? ast::BinaryOperator::Add
-                                                          : ast::BinaryOperator::Sub;
-                const int line = here().line;
-                shift();
-                ast::ExprPtr right = parse_mul_exp();
-                left = std::make_unique<ast::BinaryExpr>(op, line, std::move(left),
-                                                        std::move(right));
-                note("AddExp");
-            }
-            return left;
+            return parse_left_assoc("AddExp", &Impl::parse_mul_exp,
+                                    {{"PLUS", Op::Add}, {"MINU", Op::Sub}});
         }
 
-        // RelExp -> AddExp | RelExp ('<' | '>' | '<=' | '>=') AddExp
         ast::ExprPtr parse_rel_exp()
         {
-            ast::ExprPtr left = parse_add_exp();
-            note("RelExp");
-            while (at("LSS") || at("GRE") || at("LEQ") || at("GEQ"))
-            {
-                ast::BinaryOperator op = ast::BinaryOperator::Less;
-                if (at("GRE"))
-                    op = ast::BinaryOperator::Greater;
-                else if (at("LEQ"))
-                    op = ast::BinaryOperator::LessEqual;
-                else if (at("GEQ"))
-                    op = ast::BinaryOperator::GreaterEqual;
-
-                const int line = here().line;
-                shift();
-                ast::ExprPtr right = parse_add_exp();
-                left = std::make_unique<ast::BinaryExpr>(op, line, std::move(left),
-                                                        std::move(right));
-                note("RelExp");
-            }
-            return left;
+            return parse_left_assoc("RelExp", &Impl::parse_add_exp,
+                                    {{"LSS", Op::Less}, {"GRE", Op::Greater}, {"LEQ", Op::LessEqual}, {"GEQ", Op::GreaterEqual}});
         }
 
-        // EqExp -> RelExp | EqExp ('==' | '!=') RelExp
         ast::ExprPtr parse_eq_exp()
         {
-            ast::ExprPtr left = parse_rel_exp();
-            note("EqExp");
-            while (oneOf("EQL", "NEQ"))
-            {
-                const ast::BinaryOperator op = at("EQL") ? ast::BinaryOperator::Equal
-                                                          : ast::BinaryOperator::NotEqual;
-                const int line = here().line;
-                shift();
-                ast::ExprPtr right = parse_rel_exp();
-                left = std::make_unique<ast::BinaryExpr>(op, line, std::move(left),
-                                                        std::move(right));
-                note("EqExp");
-            }
-            return left;
+            return parse_left_assoc("EqExp", &Impl::parse_rel_exp,
+                                    {{"EQL", Op::Equal}, {"NEQ", Op::NotEqual}});
         }
 
-        // LAndExp -> EqExp | LAndExp '&&' EqExp
         ast::ExprPtr parse_land_exp()
         {
-            ast::ExprPtr left = parse_eq_exp();
-            note("LAndExp");
-            while (at("AND"))
-            {
-                const int line = here().line;
-                shift();
-                ast::ExprPtr right = parse_eq_exp();
-                left = std::make_unique<ast::BinaryExpr>(
-                    ast::BinaryOperator::LogicalAnd, line, std::move(left),
-                    std::move(right));
-                note("LAndExp");
-            }
-            return left;
+            return parse_left_assoc("LAndExp", &Impl::parse_eq_exp,
+                                    {{"AND", Op::LogicalAnd}});
         }
 
-        // LOrExp -> LAndExp | LOrExp '||' LAndExp
         ast::ExprPtr parse_lor_exp()
         {
-            ast::ExprPtr left = parse_land_exp();
-            note("LOrExp");
-            while (at("OR"))
-            {
-                const int line = here().line;
-                shift();
-                ast::ExprPtr right = parse_land_exp();
-                left = std::make_unique<ast::BinaryExpr>(
-                    ast::BinaryOperator::LogicalOr, line, std::move(left),
-                    std::move(right));
-                note("LOrExp");
-            }
-            return left;
+            return parse_left_assoc("LOrExp", &Impl::parse_land_exp,
+                                    {{"OR", Op::LogicalOr}});
         }
     };
 

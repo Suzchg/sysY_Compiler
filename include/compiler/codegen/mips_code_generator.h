@@ -16,7 +16,7 @@ struct CompUnit;
 // 运行时输入从标准输入读取（对应测试时的 input.txt），输出写到标准输出。
 //
 // 生成流程依次为 AST、三地址 IR、可选优化和 MIPS 汇编。
-// 前四个参数用 $a0 至 $a3，其余参数压栈；跨调用的值保存在栈上或被调用者保存寄存器中。
+// 前四个参数用 $a0 至 $a3，其余参数压栈；虚拟寄存器的值保存在当前函数的栈帧中。
 //
 // 生成器内部状态全部放在 Impl 中（pimpl），头文件不暴露 AST/容器的
 // 实现细节，因此可以安全地移动，但不能拷贝。
@@ -38,7 +38,7 @@ class MipsCodeGenerator
     // 不做错误检查：调用方应保证 unit 已通过语义分析。
     std::string generate(const ast::CompUnit &unit);
 
-    // 同一个开关控制 IR 优化、物理寄存器分配以及汇编阶段的常量算术优化。
+    // 控制基本 IR 优化。
     void setOptimizationEnabled(bool enabled)
     {
         optimize_ = enabled;

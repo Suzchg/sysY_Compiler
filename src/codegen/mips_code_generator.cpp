@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -19,6 +20,29 @@ namespace compiler
     {
 
     constexpr int kWordSize = 4; // 一个机器字的字节数
+
+    const char *binaryOpcode(ast::BinaryOperator op)
+    {
+        using O = ast::BinaryOperator;
+        switch (op)
+        {
+        case O::Add: return "add";
+        case O::Sub: return "sub";
+        case O::Mul: return "mul";
+        case O::Div: return "div";
+        case O::Mod: return "mod";
+        case O::Less: return "lt";
+        case O::Greater: return "gt";
+        case O::LessEqual: return "le";
+        case O::GreaterEqual: return "ge";
+        case O::Equal: return "eq";
+        case O::NotEqual: return "ne";
+        case O::LogicalAnd:
+        case O::LogicalOr:
+            break; // genExpr emits short-circuit branches.
+        }
+        throw std::logic_error("Missing binary IR opcode");
+    }
 
     // 把 value 向上对齐到 4 的倍数（栈帧、参数块都按字对齐）。
     int align4(int value)
@@ -909,9 +933,7 @@ namespace compiler
                 }
                 V lhs = snapshot(genExpr(*b.lhs));
                 V rhs = genExpr(*b.rhs);
-                static const char *ops[] = {"add", "sub", "mul", "div", "mod", "lt",
-                                            "gt",  "le",  "ge",  "eq",  "ne"};
-                return trim(temp(ops[static_cast<int>(b.op)], lhs, rhs), exprIsChar(e));
+                return trim(temp(binaryOpcode(b.op), lhs, rhs), exprIsChar(e));
             }
             }
             return V::imm(0);
@@ -1300,6 +1322,6 @@ namespace compiler
         if (optimize_)
             ir::optimize(p);
         after_ = ir::format(p);
-        return ir::emitMips(p, optimize_);
+        return ir::emitMips(p);
     }
 } // 命名空间 compiler

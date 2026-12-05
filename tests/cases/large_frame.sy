@@ -1,8 +1,0 @@
-int main() {
-    char bytes[33000];
-    int words[9000];
-    bytes[32999]='Z';
-    words[8999]=12345;
-    printf("%c %d\n",bytes[32999],words[8999]);
-    return 0;
-}
