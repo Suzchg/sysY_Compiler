@@ -1,0 +1,245 @@
+========================================================================
+ 编译器整体架构、接口设计与数据结构总结
+========================================================================
+
+一、整体架构
+------------------------------------------------------------------------
+
+本编译器是一个面向 SysY -> MIPS 的、按阶段拆分的小型编译器。
+语言为 C++17，构建工具 CMake。核心思想是"各阶段解耦、可单独运行、
+可单独对答案"。
+
+1. 数据流管线
+------------------------------------------------------------------------
+
+    testfile.txt
+      |  readFile（二进制读入，保留原始行尾）
+      v
+    Lexer::tokenize
+      源程序文本 std::string -> std::vector<Token>（末尾自动补 EOF）
+      v
+    Parser::parse
+      token 序列 -> parser.txt 文本 + ast::CompUnit 语法树
+      v
+    SemanticAnalyzer::analyze
+      语法树 -> 符号表 SymbolTable + 语义错误（类别码 b~n）
+      v
+    MipsCodeGenerator::generate
+      语法树 -> mips.txt 汇编
+
+各阶段把错误写入同一个 ErrorSink，driver 最后统一判断：
+只要 !errors.empty() 就只写 error.txt，不写正常输出。
+
+2. 分层与依赖方向
+------------------------------------------------------------------------
+
+真正干活的代码放在静态库 compiler_core 里（CMakeLists.txt），
+三个 driver 只做命令行解析 + 文件读写：
+
+    driver/lexer    -> Lexer
+    driver/parser   -> Lexer + Parser
+    driver/semantic -> Lexer + Parser + SemanticAnalyzer + MipsCodeGenerator
+                                   |
+                              compiler_core
+
+关键设计约束：
+Lexer、Parser、SemanticAnalyzer、MipsCodeGenerator 都不碰文件系统，
+也不知道彼此的内部实现；阶段之间只传数据对象，不传文件路径。
+所有 ifstream/ofstream 只出现在 src/driver/。
+因此新增代码生成或新入口只需新增类并链接 compiler_core，
+不影响已有模块。
+
+3. 模块清单与规模
+------------------------------------------------------------------------
+
+    | 模块     | 位置                          | 职责                        |
+    |----------|-------------------------------|-----------------------------|
+    | 词法     | src/lexer/lexer.cpp           | 文本->token，报错误码 a     |
+    | 语法     | src/parser/parser.cpp         | 递归下降，token->AST，报 ijk|
+    | 语义     | src/semantic/semantic_analyzer.cpp | 建符号表，报 b~n        |
+    | 符号表   | src/semantic/symbol_table.cpp | 作用域栈 + 符号登记         |
+    | 代码生成 | src/codegen/mips_code_generator.cpp | AST->MIPS 汇编        |
+    | driver   | src/driver/                   | 3 个 main                   |
+
+
+二、接口设计
+------------------------------------------------------------------------
+
+命名空间统一为 compiler（AST 在 compiler::ast）。
+公开接口大多走 Pimpl 或纯数据对象，编译隔离良好。
+
+1. Token（include/compiler/common/token.h）
+    struct Token { std::string code; std::string text; int line; };
+    code 是类别码字符串（IDENFR、INTCON、LPARENT ...），text 是原文，
+    line 从 1 开始。三个阶段共用，放在 common/。
+
+2. ErrorSink（include/compiler/common/error_sink.h）
+    ErrorSink(bool dedupeByLine = true);
+    void put(int line, char type);
+    bool empty() const;
+    std::string format(bool sorted) const;
+    收集 (行号, 类别码) 对。dedupeByLine=true 时同一行只留首个错误
+    （词法/语法用），false 时保留全部（语义用，一行可能多个错误）。
+
+3. Lexer（include/compiler/lexer/lexer.h）
+    Lexer(ErrorSink&);
+    std::vector<Token> tokenize(const std::string&) const;
+    返回序列末尾总是补一个 EOF，让语法分析无需到处判越界。
+
+4. Parser（include/compiler/parser/parser.h）
+    Parser(const std::vector<Token>&, ErrorSink&);
+    std::string parse();                // 返回 parser.txt 文本
+    const ast::CompUnit& compUnit() const;
+    move-only，内部 class Impl 持有状态，头文件不暴露 AST 细节。
+    用递归子程序法 + 回溯试探（quiet_ 计数抑制试探期输出）。
+
+5. SemanticAnalyzer（include/compiler/semantic/semantic_analyzer.h）
+    SemanticAnalyzer(ErrorSink&);
+    void analyze(const ast::CompUnit&);
+    const SymbolTable& symbols() const;
+    只读语法树，符号表由自己构建。私有 ValueKind 枚举做类型推断。
+
+6. MipsCodeGenerator（include/compiler/codegen/mips_code_generator.h）
+    MipsCodeGenerator();
+    std::string generate(const ast::CompUnit&);
+    Pimpl + move-only，内部 Impl 隐藏所有寄存器/栈帧/标签管理状态。
+
+7. SymbolTable（include/compiler/semantic/symbol_table.h）
+    int  enterScope();                       // 返回新作用域编号（从 1 起）
+    void leaveScope();                       // 全局作用域不弹
+    bool currentScopeContains(name) const;
+    bool declare(const SymbolInfo&);         // 登记，重名返回 false
+    const SymbolInfo* lookup(name) const;    // 内->外查找，回退内置函数
+    std::string format() const;              // 生成 symbol.txt 内容
+    已退出的作用域保留不删，最终按编号顺序输出。
+
+
+三、数据结构
+------------------------------------------------------------------------
+
+1. AST（include/compiler/ast/ast.h）：树状继承 + Kind 标签
+------------------------------------------------------------------------
+
+不用 Visitor，而是"基类带 Kind 枚举 + switch + static_cast 分派"。
+节点用 unique_ptr 持有（move-only），子节点用 ExprPtr/StmtPtr/DeclPtr/
+BlockPtr 引用。
+
+三类节点继承体系：
+
+  Expr（Kind: Number / Variable / Call / Unary / Binary / Cast）
+    VariableExpr 用 name + index 统一表示"变量 / 数组元素"，
+    index 为空表示整个符号。CallExpr 存 callee + arguments。
+    NumberExpr 用 isChar 区分字符常量。
+    运算符枚举：UnaryOperator{Plus,Minus,Not}；
+    BinaryOperator{Add..Mod, Less..NotEqual, LogicalAnd, LogicalOr}。
+
+  Stmt（Kind: Assign/Expr/Block/If/While/Switch/Break/Continue/Return/Printf）
+    IfStmt 的 else 可选；ReturnStmt.value 可空（裸 return）；
+    SwitchStmt 用 vector<CaseClause>，每个 CaseClause 含
+    isDefault/value/isChar/body。
+
+  Decl（Kind: Const / Var）
+    ConstDecl{type, vector<ConstDef>}、VarDecl{type, isStatic, vector<VarDef>}；
+    ConstDef/VarDef 含 name + arraySize(可空即标量) + init。
+
+  FuncDef / CompUnit
+    CompUnit{ vector<CompUnitItem> }，CompUnitItem 是 decl 或 func 二选一
+    （用两个 unique_ptr 判空）。
+
+  Block / BlockItem
+    Block{ vector<BlockItem> items; int endLine; }，
+    BlockItem{ DeclPtr decl; StmtPtr stmt; } —— 声明和语句混排在一条
+    vector 里，保持源码顺序。
+
+2. 符号表（include/compiler/semantic/symbol_table.h）
+------------------------------------------------------------------------
+
+    enum class SymbolKind { Variable, Array, Function };
+    struct ParameterInfo { ast::BaseType type; bool isArray; };
+    struct SymbolInfo {
+        std::string name; int line;
+        SymbolKind kind; ast::BaseType type;
+        bool isConst, isStatic, isArray;
+        std::vector<ParameterInfo> parameters;  // 仅函数
+        std::string typeName() const;           // 如 "ConstIntArray"
+    };
+
+内部三块存储：
+  scopes_   : 所有创建过的作用域，下标 = id - 1，
+              每个 Scope{ id; unordered_map<name,SymbolInfo>;
+                          vector<string> order }，order 保留声明顺序。
+  active_   : 当前活动作用域栈，末尾为最内层，lookup 沿它从内向外。
+  builtins_ : 内置库函数，参与查找与类型检查，但不属于可输出作用域。
+  nextId_   : 作用域编号计数器。
+
+typeName() 用"const/static 前缀 + Int/Char 基名 + Array/Func 后缀"拼名。
+
+3. 代码生成器内部状态（src/codegen/mips_code_generator.cpp）
+------------------------------------------------------------------------
+
+    struct FuncSig  { ast::BaseType returnType;
+                      vector<ast::Parameter> parameters; };
+    struct VarInfo  {
+        bool isConst, isChar, isArray, isGlobal, isParamArray;
+        std::string label;            // .data 中标签
+        int offset, size;             // 栈帧偏移($fp 相对)与元素个数
+        long long constValue;         // 常量标量
+        vector<long long> constArray; // 常量数组
+    };
+    struct JumpTarget { std::string label; int stackDepth; };
+    struct ConstValue { bool valid; long long value; bool isChar; };
+    struct FormatPiece { bool isSpec; char spec; std::string literal; };
+
+状态成员：
+  scopes_      : vector<unordered_map<string,VarInfo>> 作用域栈
+  functions_   : unordered_map<string,FuncSig> 函数签名表
+  data_/text_/body_ : 三个 ostringstream，分别攒 .data/.text/函数体
+  labelCounter_/stringCounter_ : 唯一标签/字符串标签计数
+  frameSize_   : 当前函数栈帧大小（allocFrame 做 4 字节对齐）
+  persistentDepth_ : switch 选择表达式压栈槽位数
+  breakTargets_/continueTargets_ : vector<JumpTarget> 栈，支持嵌套
+  currentReturnType_/isMain_/retLabel_
+
+关键约定：
+  - 表达式求值结果统一放 $t0（char 结果用 andi 0xff 取模回绕）。
+  - 全局变量/函数内 static/字符串常量放 .data；
+    局部变量/数组/形参放栈帧，用 $fp 寻址。
+  - o32 调用约定：前 4 参数 $a0-$a3，其余调用者压栈。
+  - evalConstExpr 做常量折叠，纯编译期求值。
+
+
+四、文件组织
+------------------------------------------------------------------------
+
+    compiler/
+    |-- CMakeLists.txt
+    |-- config.json
+    |-- README.md
+    |-- include/compiler/            对外接口（头文件）
+    |   |-- ast/ast.h                语法树节点
+    |   |-- common/                  token.h / error_sink.h / text_io.h
+    |   |-- lexer/lexer.h
+    |   |-- parser/parser.h
+    |   |-- semantic/                semantic_analyzer.h / symbol_table.h
+    |   `-- codegen/mips_code_generator.h
+    |-- src/                         实现
+    |   |-- common/                  error_sink.cpp / text_io.cpp
+    |   |-- lexer/lexer.cpp
+    |   |-- parser/parser.cpp
+    |   |-- semantic/                semantic_analyzer.cpp / symbol_table.cpp
+    |   |-- codegen/mips_code_generator.cpp
+    |   `-- driver/                  lexer_main.cpp / parser_main.cpp /
+    |                                semantic_main.cpp
+    |-- script/                      输出比较脚本（不属于编译器本体）
+    `-- build/
+
+
+五、一句话概括设计风格
+------------------------------------------------------------------------
+
+接口层（include/）是薄薄的纯数据/纯抽象（Pimpl + move-only + 数据对象），
+实现层（src/）内部用"作用域栈 + 递归下降 + switch 分派 + 栈帧状态机"
+各自闭环，阶段间只通过 Token -> AST -> SymbolTable -> 汇编文本这些数据
+对象单向传递，文件 I/O 全部收口在 driver。这种"纯数据接口 + Pimpl 隔离
++ 单例 ErrorSink"的组合，让五个阶段可以独立编译、独立测试、独立替换。
+========================================================================

@@ -1,0 +1,15 @@
+char echo(char x) { return x + (char)1; }
+int main() {
+    char a[8]="hi\n";
+    char x=(char)255;
+    char y=x+(char)2;
+    int b[4]={1,2};
+    const int c[2]={3,4};
+    printf("%s %d %d %d %d\n",a,(int)y,(int)echo(x),b[3],c[1]);
+    {
+        int x=5;
+        printf("%d\n",x);
+    }
+    printf("%d\n",(int)x);
+    return 0;
+}

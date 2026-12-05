@@ -1,0 +1,10 @@
+int main() {
+    int x=-19;
+    while(x<=19) {
+        printf("%d %d %d %d %d\n", x, x/2, x%2, x/8, x%8);
+        x=x+1;
+    }
+    int a=2147483647;
+    printf("%d %d %d\n",a+1,a*2,(a+1)/8);
+    return 0;
+}
